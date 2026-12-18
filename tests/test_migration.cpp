@@ -12,10 +12,26 @@ int main() {
   assert(robot::axis(128)==0 && robot::axis(255)==1 && robot::axis(0)==-1);
   tr::SwerveKinematics3 k(robot::kGeometry); float measured[3]{}; tr::ModuleTarget t[3]{};
   k.inverse({.5f,0,0},measured,t,robot::kBenchMaxSpeed);
-  for(auto m:t) assert(std::fabs(m.speed_mps-.5f)<1e-5f && std::fabs(m.steer_rad)<1e-5f);
-  k.inverse({0,0,1},measured,t,robot::kBenchMaxSpeed);
-  tr::Twist2D recovered{}; assert(k.forward(t,recovered));
-  assert(std::fabs(recovered.wz-1)<1e-5f);
+  // IDs retain physical serial wiring after a 180-degree chassis-frame rotation.
+  assert(robot::kGeometry[0].x<0 && robot::kGeometry[0].y==0);
+  assert(robot::kGeometry[1].x>0 && robot::kGeometry[1].y<0);
+  assert(robot::kGeometry[2].x>0 && robot::kGeometry[2].y>0);
+  for(auto m:t) assert(std::fabs(m.speed_mps+.5f)<1e-5f && std::fabs(m.steer_rad)<1e-5f);
+  const tr::Twist2D cases[]={{.5f,0,0},{-.5f,0,0},{0,.5f,0},{0,-.5f,0},{0,0,1},{0,0,-1},{.2f,-.1f,.4f}};
+  for(const auto& cmd:cases) {
+    k.inverse(cmd,measured,t,robot::kBenchMaxSpeed);
+    for(int i=0;i<3;++i) {
+      const auto& g=robot::kGeometry[i];
+      const float a=tr::wrap_angle(t[i].steer_rad+g.zero_rad);
+      assert(std::fabs(t[i].speed_mps*std::cos(a)-(cmd.vx-cmd.wz*g.y))<1e-5f);
+      assert(std::fabs(t[i].speed_mps*std::sin(a)-(cmd.vy+cmd.wz*g.x))<1e-5f);
+    }
+    tr::Twist2D recovered{};
+    assert(k.forward(t,recovered));
+    assert(std::fabs(recovered.vx-cmd.vx)<1e-5f &&
+           std::fabs(recovered.vy-cmd.vy)<1e-5f &&
+           std::fabs(recovered.wz-cmd.wz)<1e-5f);
+  }
   k.inverse({0,0,0},measured,t,robot::kBenchMaxSpeed);
   for(auto m:t) assert(m.speed_mps==0);
   tr::Packet p; p.module_id=1;p.session=42;p.seq=1;p.flags=tr::kCmdNone;

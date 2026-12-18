@@ -15,9 +15,12 @@ constexpr uint32_t kJoystickTimeoutMs = 150;
 constexpr uint8_t kHome = 1u << 2; // application-specific command extension, not a library protocol flag
 constexpr uint32_t kArmButton = 0x01, kSpeedButton = 0x04;
 constexpr float kRadius = 0.25f; // original active Teensy radius, NOT unused config ROBOT_RADIUS
+// Chassis front rotated 180 degrees. ID order and reed/encoder zero are unchanged.
+constexpr float kLegacyZeroOffsetRad = tr::kPi;
 constexpr tr::ModuleGeometry kGeometry[3] = {
-  {kRadius,0,0}, {-kRadius*0.5f,kRadius*0.8660254f,0},
-  {-kRadius*0.5f,-kRadius*0.8660254f,0}
+  {-kRadius,0,kLegacyZeroOffsetRad}, // ID1: rear, Serial5
+  {kRadius*0.5f,-kRadius*0.8660254f,kLegacyZeroOffsetRad}, // ID2: front-right, Serial3
+  {kRadius*0.5f,kRadius*0.8660254f,kLegacyZeroOffsetRad} // ID3: front-left, Serial4
 };
 constexpr float kNominalFullSpeed = 8.4f * 0.85f * tr::kPi * 0.0985f;
 constexpr float kBenchMaxSpeed = 0.65f; // uncalibrated conservative command cap

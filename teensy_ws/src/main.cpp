@@ -11,7 +11,7 @@ USBHIDParser hid1(usb);
 JoystickController joystick(usb);
 
 namespace {
-HardwareSerial* const ports[3] = {&Serial5, &Serial3, &Serial4}; // front, left, right
+HardwareSerial* const ports[3] = {&Serial5, &Serial3, &Serial4}; // rear, front-right, front-left; unchanged physical UART/ID mapping
 tr::SwerveKinematics3 kin(robot::kGeometry);
 tr::DriveArming arming;
 tr::StreamParser parsers[3];

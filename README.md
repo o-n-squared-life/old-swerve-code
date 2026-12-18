@@ -47,9 +47,9 @@ projects and the actual SWERVE_ESTOP_PIN on each module. Do not jumper/bypass it
 
 | ID | Position | Teensy UART | Blue Pill environment |
 |---|---|---|---|
-| 1 | front | Serial5 | genericSTM32F103C8 |
-| 2 | rear-left | Serial3 | module2 |
-| 3 | rear-right | Serial4 | module3 |
+| 1 | rear | Serial5 | genericSTM32F103C8 |
+| 2 | front-right | Serial3 | module2 |
+| 3 | front-left | Serial4 | module3 |
 
 Confirm the prior physical mapping, common ground, bidirectional UART TX/RX,
 115200 baud, voltage compatibility and the Blue Pill RX PB7 / TX PB6 assignment.
@@ -57,9 +57,20 @@ The source assumes STM32duino HardwareSerial(rx, tx), not the alternate Arduino
 core Uart API.
 
 Geometry uses the old active radius 0.25 m (not the unused 0.40 m configuration),
-REP-103 +X forward / +Y left / positive yaw CCW. Joystick yaw polarity is inverted
-to preserve the old active joystick rotation convention. Confirm translation/yaw,
-reed zero alignment and motor directions with wheels off the ground.
+REP-103 +X forward / +Y left / positive yaw CCW. The physical front is now
+the side with two wheels (rotated 180 degrees from the original front).
+ID1 is at (-0.25, 0), ID2 at (+0.125, -0.216506), ID3 at (+0.125, +0.216506) metres.
+The owner confirmed hardware and reed/encoder zero are unchanged, so all three
+geometry zero offsets are pi radians. Encoder readings and UART steering commands
+remain in the original raw steering frame; the kinematics transforms them into
+the new chassis frame. No separate encoder inversion or extra 180-degree shift
+is applied on Blue Pill. A forward command from raw zero can use negative drive
+speed with no steering rotation. Joystick yaw polarity is unchanged from the
+migration because a 180-degree frame rotation does not invert yaw.
+Verify that physical reed zero actually points toward the old front and all
+motor/encoder signs match the assumptions before commissioning; per-module
+offset calibration may still be required. Confirm translation/yaw and motor
+directions with wheels off the ground.
 Encoder calibration assumes legacy 320 A-rising counts/rev becomes 1280 at 4x;
 verify a complete mechanical revolution and sign; STEERING_ENCODER_SIGN can
 be set to -1 after checking. Invalid quadrature transitions latch a sensor fault.
