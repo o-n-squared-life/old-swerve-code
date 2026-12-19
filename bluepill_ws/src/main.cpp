@@ -1,229 +1,140 @@
 #include <Arduino.h>
+#include <Serial.h>
 #include "config.h"
+#include <robot_config.hpp>
+#include <tr/quadrature.hpp>
+#include <tr/pid.hpp>
+#include <tr/output_safety.hpp>
 
-#define DRIVE_CMD_TIMEOUT 500  // ms, auto-stop kalau tidak ada command
-#define TICKS_PER_REV 320.0
-#define CMD_HEADER 0xAA
-#define PWM_MIN_MOVE 130       // PWM minimal biar motor steering mau gerak
+#ifndef MODULE_ID
+#define MODULE_ID 1
+#endif
+#ifndef SWERVE_ESTOP_PIN
+#define SWERVE_ESTOP_PIN -1
+#endif
+static_assert(MODULE_ID>=1 && MODULE_ID<=3,"MODULE_ID must be 1..3");
+#ifndef STEERING_ENCODER_SIGN
+#define STEERING_ENCODER_SIGN 1
+#endif
+static_assert(STEERING_ENCODER_SIGN==1 || STEERING_ENCODER_SIGN==-1,"invalid sign");
+namespace {
+Uart serial1(PB7, PB6); // STM32duino RX, TX
+tr::QuadratureCounter encoder;
+tr::ReedHoming homing(8000);
+tr::SteerGuard guard(40.0f,2000);
+tr::Pid steering({5.0f,0,0,-255,255,0.02f,0.1f}); // preserve old P gain
+tr::SequenceGate gate;
+tr::StreamParser parser;
+tr::Packet command;
+uint32_t session=0, fb_seq=0,last_fb=0,last_control=0,prev_ticks=0,prev_invalid=0;
+float angle_deg=0;
+uint8_t fault=tr::kFaultUnhomed;
+bool homed=false;
 
-volatile long pos[NUM_ENCODERS];
-float currentPwm[2];
-bool homingDone = false;
-
-// ---- UART command dari Teensy ----
-struct __attribute__((packed)) DriveCmd {
-  float angle;  // target sudut steering (derajat)
-  float speed;  // target speed roda (-150..150)
-};
-
-uint8_t rxBuffer[sizeof(DriveCmd) + 1];  // payload + checksum
-uint8_t rxIndex = 0;
-bool waitingHeader = true;
-
-float targetAngleCmd = 0;
-float targetSpeedCmd = 0;
-unsigned long lastCmdTime = 0;
-
-template <int j>
-void readEncoder();
-void setMotor(int cwPin, int ccwPin, float pwmVal);
-void homing();
-float getAngle();
-void goToAngle(float targetAngle);
-void readSerialCommand();
-
-void (*const encoderIsr[NUM_ENCODERS])() = {readEncoder<0>};
-
-Uart serial1(PB7, PB6);
-
-void setup()
-{
-  Serial.begin(115200);
-  serial1.begin(115200);
-
-  // Steering encoder
-  pinMode(MOTOR1_ENCODER_A, INPUT);
-  pinMode(MOTOR1_ENCODER_B, INPUT);
-
-  // Steering & drive pins
-  pinMode(REED_SWITCH, INPUT_PULLUP);
-  pinMode(MOTOR1_IN_A, OUTPUT);
-  pinMode(MOTOR1_IN_B, OUTPUT);
-  pinMode(MOTOR2_IN_A, OUTPUT);
-  pinMode(MOTOR2_IN_B, OUTPUT);
-
-  for (int i = 0; i < NUM_MOTORS; i++)
-  {
-    pinMode(cw[i], OUTPUT);
-    pinMode(ccw[i], OUTPUT);
-
-    // analogWriteResolution(PWM_BITS);
-    // analogWrite(cw[i], 0);
-    // analogWrite(ccw[i], 0);
-  }
-
-  for (int i = 0; i < NUM_ENCODERS; i++)
-  {
-    pinMode(enca[i], INPUT);
-    pinMode(encb[i], INPUT);
-
-    attachInterrupt(digitalPinToInterrupt(enca[i]), encoderIsr[i], RISING);
-  }
+uint8_t encoder_state() {
+  return (digitalRead(MOTOR1_ENCODER_A)==HIGH?2:0) |
+         (digitalRead(MOTOR1_ENCODER_B)==HIGH?1:0);
 }
-
-void loop()
-{
-  homing();
-
-  static unsigned long lastPrint = 0;
-  if (millis() - lastPrint >= 100)  // print tiap 100ms
-  {
-    lastPrint = millis();
-    Serial.print("pos[0]: ");
-    Serial.print(pos[0]);
-    Serial.print(" || PWM M1: ");
-    Serial.print(currentPwm[0]);
-    Serial.print(" | PWM M2: ");
-    Serial.print(currentPwm[1]);
-    Serial.print(" | angleCmd: ");
-    Serial.print(targetAngleCmd);
-    Serial.print(" | speedCmd: ");
-    Serial.println(targetSpeedCmd);
-  }
-
-  if (!homingDone) return;
-
-  readSerialCommand();
-
-  if (millis() - lastCmdTime > DRIVE_CMD_TIMEOUT)
-  {
-    // link putus / belum pernah terima command -> stop total
-    setMotor(MOTOR1_IN_A, MOTOR1_IN_B, 0);
-    setMotor(MOTOR2_IN_A, MOTOR2_IN_B, 0);
-    return;
-  }
-
-  goToAngle(targetAngleCmd);
-  setMotor(MOTOR2_IN_A, MOTOR2_IN_B, targetSpeedCmd);
+void encoder_isr() { encoder.update(encoder_state()); }
+void motor(int a,int b,float pwm) {
+  if(!std::isfinite(pwm)) pwm=0;
+  if(pwm>0) { analogWrite(b,0); analogWrite(a,static_cast<int>(pwm>255?255:pwm)); }
+  else if(pwm<0) { analogWrite(a,0); analogWrite(b,static_cast<int>(pwm<-255?255:-pwm)); }
+  else { analogWrite(a,0); analogWrite(b,0); }
 }
-
-void readSerialCommand()
-{
-  while (serial1.available())
-  {
-    uint8_t b = serial1.read();
-
-    if (waitingHeader)
-    {
-      if (b == CMD_HEADER)
-      {
-        waitingHeader = false;
-        rxIndex = 0;
-      }
-      continue;
+void stop() { motor(MOTOR1_IN_A,MOTOR1_IN_B,0); motor(MOTOR2_IN_A,MOTOR2_IN_B,0); steering.reset(); guard.pause(); }
+bool estop_clear() {
+#if SWERVE_ESTOP_PIN == -1
+  return false;
+#else
+  return digitalRead(SWERVE_ESTOP_PIN)==LOW; // NC contact to ground, open = stop
+#endif
+}
+bool qualified() { return robot::kCommissioned && SWERVE_ESTOP_PIN!=-1; }
+void sample_angle() {
+  noInterrupts();
+  const uint32_t ticks=static_cast<uint32_t>(encoder.ticks());
+  const uint32_t invalid=encoder.invalid();
+  interrupts();
+  const int32_t delta=tr::QuadratureCounter::signed_ticks(ticks-prev_ticks);
+  prev_ticks=ticks;
+  angle_deg=tr::wrap_deg(angle_deg+float(delta)*STEERING_ENCODER_SIGN*360.0f/robot::kSteeringCounts);
+  // A missed transition invalidates incremental position; reset/rehome required.
+  if(invalid!=prev_invalid || !std::isfinite(angle_deg)) fault=tr::kFaultSensor;
+  prev_invalid=invalid;
+}
+void receive(uint32_t now) {
+  for(unsigned count=0;count<128 && serial1.available();++count) {
+    tr::Packet p;
+    if(!parser.feed(static_cast<uint8_t>(serial1.read()),p) || !robot::command_valid(p,MODULE_ID)) continue;
+    if(!session) {
+      if(!robot::handshake(p,MODULE_ID)) continue;
+      session=p.session; gate.bind(session);
     }
+    if(!gate.accept(p,now,tr::MsgType::kModuleCommand,MODULE_ID)) continue;
+    command=p;
+    if(p.flags==tr::kCmdClearFault && fault==tr::kFaultWatchdog && homed && estop_clear() && qualified())
+      fault=tr::checked_fault_after_clear(fault,homed,true,true);
+  }
+}
+void feedback(uint32_t now) {
+  if(!session || now-last_fb<robot::kPeriodMs) return;
+  last_fb=now;
+  tr::Packet p; p.type=tr::MsgType::kModuleFeedback; p.module_id=MODULE_ID;
+  p.session=session; p.seq=++fb_seq; p.time_ms=now; p.flags=fault; p.steer_rad=robot::to_rad(angle_deg);
+  // No drive encoder: these placeholder fields are NOT odometry data.
+  p.drive_mps=0; p.drive_ticks=0;
+  tr::EncodedFrame f; if(tr::encode_packet(p,f)) serial1.write(f.bytes,f.size);
+}
+} // namespace
 
-    rxBuffer[rxIndex++] = b;
-
-    if (rxIndex == sizeof(DriveCmd) + 1)
-    {
-      uint8_t checksum = 0;
-      for (size_t i = 0; i < sizeof(DriveCmd); i++) checksum ^= rxBuffer[i];
-
-      if (checksum == rxBuffer[sizeof(DriveCmd)])
-      {
-        DriveCmd cmd;
-        memcpy(&cmd, rxBuffer, sizeof(DriveCmd));
-        targetAngleCmd = cmd.angle;
-        targetSpeedCmd = cmd.speed;
-        lastCmdTime = millis();
-      }
-      // checksum salah -> paket dibuang, tunggu header berikutnya
-
-      waitingHeader = true;
-      rxIndex = 0;
+void setup() {
+  // Inhibit all three existing channels before enabling serial/interrupts.
+  for(int i=0;i<NUM_MOTORS;++i) {
+    pinMode(cw[i],OUTPUT); pinMode(ccw[i],OUTPUT); motor(cw[i],ccw[i],0);
+  }
+  pinMode(REED_SWITCH,INPUT_PULLUP);
+#if SWERVE_ESTOP_PIN != -1
+  pinMode(SWERVE_ESTOP_PIN,INPUT_PULLUP);
+#endif
+  pinMode(MOTOR1_ENCODER_A,INPUT); pinMode(MOTOR1_ENCODER_B,INPUT);
+  encoder.reset(encoder_state());
+  attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_A),encoder_isr,CHANGE);
+  attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_B),encoder_isr,CHANGE);
+  serial1.begin(115200); last_control=millis();
+}
+void loop() {
+  const uint32_t now=millis();
+  receive(now); sample_angle();
+  const bool fresh=gate.fresh(now);
+  const bool clear=estop_clear();
+  if(homed && (!fresh || !clear)) fault=tr::fault_after_watchdog(fault,true,true);
+  const bool home=command.flags==robot::kHome;
+  const bool can_home=qualified() && clear && fresh && home && fault==tr::kFaultUnhomed;
+  if(homing.rotating() && !can_home) { homing.abort(); fault=tr::kFaultSensor; }
+  if(can_home && !homed) {
+    const auto state=homing.update(now,digitalRead(REED_SWITCH)==LOW);
+    if(state==tr::ReedHoming::State::kDone) { angle_deg=0; homed=true; fault=tr::kFaultNone; stop(); }
+    else if(state==tr::ReedHoming::State::kFailed) { fault=tr::kFaultSensor; }
+  }
+  tr::OutputSafetyInput in;
+  in.estop_clear=clear; in.configuration_qualified=qualified(); in.link_fresh=fresh;
+  in.sensor_healthy=fault!=tr::kFaultSensor; in.homed=homed; in.homing_requested=home;
+  in.homing_rotating=homing.rotating(); in.fault=fault; in.cmd_flags=command.flags;
+  const auto permit=tr::output_permission(in);
+  if(!permit.steering) { stop(); last_control=now; }
+  else if(home) { motor(MOTOR2_IN_A,MOTOR2_IN_B,0); motor(MOTOR1_IN_A,MOTOR1_IN_B,-50); last_control=now; }
+  else if(now-last_control>=5) {
+    const float dt=float(now-last_control)*0.001f; last_control=now;
+    const float error=tr::wrap_deg(robot::to_deg(command.steer_rad)-angle_deg);
+    float pwm=0;
+    if(guard.update(now,error) || !steering.update(angle_deg+error,angle_deg,dt,pwm)) {
+      fault=tr::kFaultSensor; stop();
+    } else {
+      if(std::fabs(error)<=1.0f) { pwm=0; steering.reset_integral(); }
+      motor(MOTOR1_IN_A,MOTOR1_IN_B,pwm);
+      motor(MOTOR2_IN_A,MOTOR2_IN_B,permit.drive?robot::drive_pwm(command.drive_mps,error):0);
     }
   }
-}
-
-void homing()
-{
-  if (homingDone) return;
-
-  if (digitalRead(REED_SWITCH) == HIGH)
-  {
-    setMotor(MOTOR1_IN_A, MOTOR1_IN_B, -50);
-  }
-  else
-  {
-    setMotor(MOTOR1_IN_A, MOTOR1_IN_B, 0);
-    pos[0] = 0;
-    homingDone = true;
-  }
-}
-
-float getAngle()
-{
-  return (pos[0] / TICKS_PER_REV) * 360.0;
-}
-
-void goToAngle(float targetAngle)
-{
-  float currentAngle = getAngle();
-  float error = targetAngle - currentAngle;
-
-  // bungkus error ke rentang [-180, 180] biar selalu ambil jalur terpendek
-  error = fmod(error + 540.0f, 360.0f) - 180.0f;
-
-  if (fabs(error) <= 1.0)
-  {
-    setMotor(MOTOR1_IN_A, MOTOR1_IN_B, 0);
-    return;
-  }
-
-  float kp = 5.0;  // tuning gain, sesuain sendiri
-  float pwm = kp * error;
-
-  pwm = constrain(pwm, -255, 255);  // batasi speed max
-
-  setMotor(MOTOR1_IN_A, MOTOR1_IN_B, pwm);
-}
-
-template <int j>
-void readEncoder()
-{
-  int b = digitalRead(encb[j]);
-  if (b > 0)
-  {
-    pos[j]++;
-  }
-  else
-  {
-    pos[j]--;
-  }
-}
-
-void setMotor(int cwPin, int ccwPin, float pwmVal)
-{
-  if (cwPin == MOTOR1_IN_A) {
-    currentPwm[0] = pwmVal;
-  } else if (cwPin == MOTOR2_IN_A) {
-    currentPwm[1] = pwmVal;
-  }
-
-  if (pwmVal > 0)
-  {
-    analogWrite(cwPin, fabs(pwmVal));
-    analogWrite(ccwPin, 0);
-  }
-  else if (pwmVal < 0)
-  {
-    analogWrite(cwPin, 0);
-    analogWrite(ccwPin, fabs(pwmVal));
-  }
-  else
-  {
-    analogWrite(cwPin, 0);
-    analogWrite(ccwPin, 0);
-  }
+  feedback(now);
 }

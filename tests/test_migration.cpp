@@ -1,0 +1,73 @@
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <iostream>
+#include <robot_config.hpp>
+#include <tr/output_safety.hpp>
+#include <tr/quadrature.hpp>
+#include <tr/pid.hpp>
+
+int main() {
+  assert(!robot::kCommissioned);
+  assert(robot::axis(128)==0 && robot::axis(255)==1 && robot::axis(0)==-1);
+  tr::SwerveKinematics3 k(robot::kGeometry); float measured[3]{}; tr::ModuleTarget t[3]{};
+  k.inverse({.5f,0,0},measured,t,robot::kBenchMaxSpeed);
+  // IDs retain physical serial wiring after a 180-degree chassis-frame rotation.
+  assert(robot::kGeometry[0].x<0 && robot::kGeometry[0].y==0);
+  assert(robot::kGeometry[1].x>0 && robot::kGeometry[1].y<0);
+  assert(robot::kGeometry[2].x>0 && robot::kGeometry[2].y>0);
+  for(auto m:t) assert(std::fabs(m.speed_mps+.5f)<1e-5f && std::fabs(m.steer_rad)<1e-5f);
+  const tr::Twist2D cases[]={{.5f,0,0},{-.5f,0,0},{0,.5f,0},{0,-.5f,0},{0,0,1},{0,0,-1},{.2f,-.1f,.4f}};
+  for(const auto& cmd:cases) {
+    k.inverse(cmd,measured,t,robot::kBenchMaxSpeed);
+    for(int i=0;i<3;++i) {
+      const auto& g=robot::kGeometry[i];
+      const float a=tr::wrap_angle(t[i].steer_rad+g.zero_rad);
+      assert(std::fabs(t[i].speed_mps*std::cos(a)-(cmd.vx-cmd.wz*g.y))<1e-5f);
+      assert(std::fabs(t[i].speed_mps*std::sin(a)-(cmd.vy+cmd.wz*g.x))<1e-5f);
+    }
+    tr::Twist2D recovered{};
+    assert(k.forward(t,recovered));
+    assert(std::fabs(recovered.vx-cmd.vx)<1e-5f &&
+           std::fabs(recovered.vy-cmd.vy)<1e-5f &&
+           std::fabs(recovered.wz-cmd.wz)<1e-5f);
+  }
+  k.inverse({0,0,0},measured,t,robot::kBenchMaxSpeed);
+  for(auto m:t) assert(m.speed_mps==0);
+  tr::Packet p; p.module_id=1;p.session=42;p.seq=1;p.flags=tr::kCmdNone;
+  assert(robot::handshake(p,1) && !robot::handshake(p,2));
+  p.flags=tr::kCmdEnable; assert(!robot::handshake(p,1));
+  p.flags=robot::kHome; p.drive_mps=.2f; assert(!robot::command_valid(p,1));
+  p.flags=tr::kCmdEnable; p.drive_mps=.5f; assert(robot::command_valid(p,1));
+  tr::EncodedFrame f; assert(tr::encode_packet(p,f)); tr::StreamParser parser; tr::Packet decoded;
+  bool ok=false; for(size_t i=0;i<f.size;++i) ok|=parser.feed(f.bytes[i],decoded);
+  assert(ok && decoded.module_id==1 && decoded.drive_mps==.5f);
+  tr::SequenceGate gate; gate.bind(42); assert(gate.accept(decoded,100,tr::MsgType::kModuleCommand,1));
+  assert(!gate.accept(decoded,200,tr::MsgType::kModuleCommand,1));
+  assert(!gate.fresh(221));
+  auto invalid=p; invalid.drive_mps=std::numeric_limits<float>::quiet_NaN();
+  assert(!robot::command_valid(invalid,1)); invalid=p;invalid.flags=3;assert(!robot::command_valid(invalid,1));
+  tr::OutputSafetyInput in; assert(!tr::output_permission(in).steering);
+  in.estop_clear=in.configuration_qualified=in.link_fresh=in.sensor_healthy=true;
+  in.homing_requested=in.homing_rotating=true;in.fault=tr::kFaultUnhomed;in.cmd_flags=robot::kHome;
+  auto perm=tr::output_permission(in);assert(perm.steering&&!perm.drive);
+  in.link_fresh=false;assert(!tr::output_permission(in).steering);
+  in.link_fresh=true;in.homing_requested=false;in.homed=true;in.fault=tr::kFaultNone;in.cmd_flags=tr::kCmdEnable;
+  assert(tr::output_permission(in).drive);
+  in.estop_clear=false;assert(!tr::output_permission(in).drive);
+  tr::DriveArming arm; arm.update(0,{false,true,true,true,true});
+  arm.update(50,{false,true,true,false,true});assert(arm.motion_allowed());
+  arm.update(51,{false,false,true,false,true});assert(!arm.motion_allowed());
+  arm.update(52,{false,true,true,false,true});assert(!arm.motion_allowed());
+  tr::ReedHoming h(100); h.update(0,false);h.update(10,true);
+  assert(h.update(13,true)==tr::ReedHoming::State::kDone);
+  tr::ReedHoming h2(100);h2.update(0,true);h2.abort();
+  assert(!h2.rotating());
+  tr::QuadratureCounter enc;enc.reset(0);enc.update(1);enc.update(3);enc.update(2);enc.update(0);
+  assert(enc.ticks()==4);enc.update(3);assert(enc.invalid()==1);
+  tr::Pid pid({5,0,0,-255,255,.02f,.1f});float u=0;
+  assert(pid.update(10,0,.01f,u)&&u==50);assert(!pid.update(10,0,0,u)&&u==0);
+  assert(robot::drive_pwm(.5f,9)==0 && robot::drive_pwm(.5f,0)>0);
+  assert(robot::drive_pwm(3,0)==0 && robot::drive_pwm(-.65f,0)>=-80);
+  std::cout<<"All migration assertions passed\n";
+}
