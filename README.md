@@ -53,8 +53,7 @@ projects and the actual SWERVE_ESTOP_PIN on each module. Do not jumper/bypass it
 
 Confirm the prior physical mapping, common ground, bidirectional UART TX/RX,
 115200 baud, voltage compatibility and the Blue Pill RX PB7 / TX PB6 assignment.
-The source assumes STM32duino HardwareSerial(rx, tx), not the alternate Arduino
-core Uart API.
+The Blue Pill uses STM32duino's `Uart(rx, tx)` API.
 
 Geometry uses the old active radius 0.25 m (not the unused 0.40 m configuration),
 REP-103 +X forward / +Y left / positive yaw CCW. The physical front is now

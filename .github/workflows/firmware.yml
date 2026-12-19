@@ -13,11 +13,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [bluepill_ws, teensy_ws]
+        include:
+          - {project: bluepill_ws, environment: genericSTM32F103C8}
+          - {project: bluepill_ws, environment: module2}
+          - {project: bluepill_ws, environment: module3}
+          - {project: teensy_ws, environment: teensy41}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install platformio
-      - run: pio run -d ${{ matrix.project }}
+      - run: pio run -d ${{ matrix.project }} -e ${{ matrix.environment }}

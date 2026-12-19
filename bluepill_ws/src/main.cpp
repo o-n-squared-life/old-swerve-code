@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Serial.h>
 #include "config.h"
 #include <robot_config.hpp>
 #include <tr/quadrature.hpp>
@@ -17,7 +18,7 @@ static_assert(MODULE_ID>=1 && MODULE_ID<=3,"MODULE_ID must be 1..3");
 #endif
 static_assert(STEERING_ENCODER_SIGN==1 || STEERING_ENCODER_SIGN==-1,"invalid sign");
 namespace {
-HardwareSerial serial1(PB7,PB6); // STM32duino RX, TX
+Uart serial1(PB7, PB6); // STM32duino RX, TX
 tr::QuadratureCounter encoder;
 tr::ReedHoming homing(8000);
 tr::SteerGuard guard(40.0f,2000);
