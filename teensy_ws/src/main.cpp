@@ -4,6 +4,7 @@
 #include <tr/protocol.hpp>
 #include <tr/link_safety.hpp>
 #include <robot_config.hpp>
+#include <bench_telemetry.hpp>
 
 USBHost usb;
 USBHub hub1(usb);
@@ -22,14 +23,19 @@ uint32_t session=0, sequence=0, last_report=0, last_send=0, buttons=0;
 bool seen_report=false, rearm_edge=false;
 int speed_level=1;
 float vx=0, vy=0, yaw=0;
+robot::BenchTelemetry telemetry;
+uint32_t accepted_feedback[3]{}, received_bytes[3]{}, decoded_feedback[3]{};
 
 void receive(uint32_t now) {
   for (uint8_t i=0;i<3;++i) {
     for(unsigned count=0; count<128 && ports[i]->available();++count) {
       tr::Packet p;
+      ++received_bytes[i];
       if (!parsers[i].feed(static_cast<uint8_t>(ports[i]->read()),p)) continue;
+      ++decoded_feedback[i];
       if (std::fabs(p.steer_rad)>tr::kPi+1e-5f) continue;
       if (!feedback_gates[i].accept(p,now,tr::MsgType::kModuleFeedback,i+1)) continue;
+      ++accepted_feedback[i];
       angles[i]=p.steer_rad; faults[i]=p.flags;
     }
   }
@@ -44,6 +50,22 @@ void send(uint32_t now, uint8_t flags, const tr::ModuleTarget (&targets)[3]) {
     tr::EncodedFrame frame;
     if(tr::encode_packet(p,frame)) ports[i]->write(frame.bytes,frame.size);
   }
+}
+void report(uint32_t now) {
+  if (robot::kCommissioned) return;
+  const bool fresh=seen_report && now-last_report<=robot::kJoystickTimeoutMs;
+  telemetry.report(Serial, now,
+    "[MASTER] mode=BENCH motion=BLOCKED commissioned=NO joystick=%s "
+    "session=%lu vx_permille=%ld vy_permille=%ld yaw_permille=%ld "
+    "M1=%s/%s/%lu/%lu/%lu M2=%s/%s/%lu/%lu/%lu M3=%s/%s/%lu/%lu/%lu\n",
+    fresh ? "FRESH" : joystick ? "WAIT_REPORT" : "DISCONNECTED",
+    static_cast<unsigned long>(session), robot::milli(vx), robot::milli(vy), robot::milli(yaw),
+    robot::link_state(feedback_gates[0].fresh(now),accepted_feedback[0]),robot::fault_name(faults[0]),
+    static_cast<unsigned long>(received_bytes[0]),static_cast<unsigned long>(decoded_feedback[0]),static_cast<unsigned long>(accepted_feedback[0]),
+    robot::link_state(feedback_gates[1].fresh(now),accepted_feedback[1]),robot::fault_name(faults[1]),
+    static_cast<unsigned long>(received_bytes[1]),static_cast<unsigned long>(decoded_feedback[1]),static_cast<unsigned long>(accepted_feedback[1]),
+    robot::link_state(feedback_gates[2].fresh(now),accepted_feedback[2]),robot::fault_name(faults[2]),
+    static_cast<unsigned long>(received_bytes[2]),static_cast<unsigned long>(decoded_feedback[2]),static_cast<unsigned long>(accepted_feedback[2]));
 }
 } // namespace
 
@@ -78,7 +100,7 @@ void loop() {
     joystick.joystickDataClear();
   }
   if(!joystick) { seen_report=false; rearm_edge=false; }
-  if(!session) return;
+  if(!session) { report(now); return; }
   receive(now);
   const bool fresh=seen_report && now-last_report<=robot::kJoystickTimeoutMs;
   const bool neutral=vx==0 && vy==0 && yaw==0;
@@ -95,7 +117,7 @@ void loop() {
   rearm_edge=false;
   arming.update(now,{!fresh || home_request,all_fresh&&all_good,neutral,edge,robot::kCommissioned});
   if(!arming.motion_allowed()) kin.reset_optimization();
-  if(now-last_send<robot::kPeriodMs) return;
+  if(now-last_send<robot::kPeriodMs) { report(now); return; }
   last_send=now;
   tr::ModuleTarget targets[3]{};
   for(uint8_t i=0;i<3;++i) targets[i].steer_rad=angles[i];
@@ -108,4 +130,5 @@ void loop() {
     kin.inverse({vx*scale,vy*scale,yaw*scale},angles,targets,robot::kBenchMaxSpeed);
   }
   send(now,flags,targets);
+  report(now);
 }

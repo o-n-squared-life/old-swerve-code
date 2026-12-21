@@ -2,6 +2,7 @@
 #include <Serial.h>
 #include "config.h"
 #include <robot_config.hpp>
+#include <bench_telemetry.hpp>
 #include <tr/quadrature.hpp>
 #include <tr/pid.hpp>
 #include <tr/output_safety.hpp>
@@ -30,6 +31,8 @@ uint32_t session=0, fb_seq=0,last_fb=0,last_control=0,prev_ticks=0,prev_invalid=
 float angle_deg=0;
 uint8_t fault=tr::kFaultUnhomed;
 bool homed=false;
+robot::BenchTelemetry telemetry;
+uint32_t rx_bytes=0, decoded_frames=0, accepted_frames=0;
 
 uint8_t encoder_state() {
   return (digitalRead(MOTOR1_ENCODER_A)==HIGH?2:0) |
@@ -66,12 +69,16 @@ void sample_angle() {
 void receive(uint32_t now) {
   for(unsigned count=0;count<128 && serial1.available();++count) {
     tr::Packet p;
-    if(!parser.feed(static_cast<uint8_t>(serial1.read()),p) || !robot::command_valid(p,MODULE_ID)) continue;
+    ++rx_bytes;
+    if(!parser.feed(static_cast<uint8_t>(serial1.read()),p)) continue;
+    ++decoded_frames;
+    if(!robot::command_valid(p,MODULE_ID)) continue;
     if(!session) {
       if(!robot::handshake(p,MODULE_ID)) continue;
       session=p.session; gate.bind(session);
     }
     if(!gate.accept(p,now,tr::MsgType::kModuleCommand,MODULE_ID)) continue;
+    ++accepted_frames;
     command=p;
     if(p.flags==tr::kCmdClearFault && fault==tr::kFaultWatchdog && homed && estop_clear() && qualified())
       fault=tr::checked_fault_after_clear(fault,homed,true,true);
@@ -85,6 +92,21 @@ void feedback(uint32_t now) {
   // No drive encoder: these placeholder fields are NOT odometry data.
   p.drive_mps=0; p.drive_ticks=0;
   tr::EncodedFrame f; if(tr::encode_packet(p,f)) serial1.write(f.bytes,f.size);
+}
+void report(uint32_t now, bool fresh, bool clear) {
+  // Bench is explicitly non-actuating; operational control is not modified.
+  if (robot::kCommissioned) return;
+  const char* estop = SWERVE_ESTOP_PIN == -1 ? "NOT_CONFIGURED" : clear ? "CLEAR" : "OPEN";
+  telemetry.report(Serial, now,
+    "[SLAVE %u] mode=BENCH motion=BLOCKED commissioned=NO estop=%s "
+    "uart=%s rx_bytes=%lu decoded=%lu accepted=%lu session=%lu "
+    "fault=%s homed=%s reed=%s angle_mdeg=%ld ticks=%ld invalid=%lu\n",
+    static_cast<unsigned>(MODULE_ID), estop, robot::link_state(fresh, accepted_frames),
+    static_cast<unsigned long>(rx_bytes), static_cast<unsigned long>(decoded_frames),
+    static_cast<unsigned long>(accepted_frames), static_cast<unsigned long>(session),
+    robot::fault_name(fault), robot::yes_no(homed), digitalRead(REED_SWITCH)==LOW ? "ACTIVE" : "OPEN",
+    robot::milli(angle_deg), static_cast<long>(tr::QuadratureCounter::signed_ticks(prev_ticks)),
+    static_cast<unsigned long>(prev_invalid));
 }
 } // namespace
 
@@ -101,6 +123,7 @@ void setup() {
   encoder.reset(encoder_state());
   attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_A),encoder_isr,CHANGE);
   attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_B),encoder_isr,CHANGE);
+  if (!robot::kCommissioned) Serial.begin(115200); // USB CDC, not PB7/PB6
   serial1.begin(115200); last_control=millis();
 }
 void loop() {
@@ -137,4 +160,5 @@ void loop() {
     }
   }
   feedback(now);
+  report(now,fresh,clear);
 }

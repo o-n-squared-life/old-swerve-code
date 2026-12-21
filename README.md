@@ -35,6 +35,59 @@ Host tests compile with GCC, UBSan and Arduino/USBHost API stubs. They test actu
 portable migration helpers and syntax of both sketches, but do not validate board
 toolchains. GitHub Actions runs both checks and real PlatformIO builds.
 
+## Bench diagnostics (default build, motor supply disconnected)
+
+The default `SWERVE_COMMISSIONED=0` is the **BENCH** mode on both targets.
+It sends disabled UART frames and reports status; homing, steering and drive
+outputs remain inhibited. This mode does not substitute for a physical E-stop,
+and must be used with actuator power disconnected. A normal power switch is
+not assumed to satisfy the commissioning interlock. Do not change the
+commissioning flags or bypass the E-stop to run this diagnostic.
+
+After building and flashing the matching environments on all four boards,
+connect each board's **USB data port** to your PC (ST-Link SWD alone is not a
+serial monitor). Use a serial monitor at 115200; for example:
+
+```sh
+pio device list
+pio device monitor --port /dev/ttyACM0 --baud 115200
+```
+
+Use the actual port for each device, not necessarily ttyACM0. The Blue Pill
+uses the existing USB CDC build flags; PB7/PB6 remains exclusively the
+bidirectional binary UART to Teensy. Telemetry is only enabled in BENCH mode,
+does not wait for a USB connection, and queues bounded chunks when USB TX
+space is available. Output nominally updates twice per second.
+
+Example snapshots (illustrative, not actual measurements):
+
+```text
+[MASTER] mode=BENCH motion=BLOCKED commissioned=NO joystick=FRESH session=42 vx_permille=0 vy_permille=0 yaw_permille=0 M1=FRESH/UNHOMED/320/10/10 M2=FRESH/UNHOMED/320/10/10 M3=FRESH/UNHOMED/320/10/10
+[SLAVE 1] mode=BENCH motion=BLOCKED commissioned=NO estop=NOT_CONFIGURED uart=FRESH rx_bytes=320 decoded=10 accepted=10 session=42 fault=UNHOMED homed=NO reed=OPEN angle_mdeg=0 ticks=0 invalid=0
+```
+
+- Master creates a session only after a valid joystick report; before that,
+  session=0 and waiting module links are expected.
+- Master M1/M2/M3 fields are link/fault/received bytes/decoded frames/accepted
+  frames. FRESH means a valid matching packet was accepted within 120 ms;
+  WAIT means none accepted yet, STALE means an earlier accepted packet timed out.
+- Slave rx_bytes/decoded/accepted distinguish no incoming traffic, framing
+  problems, and valid frames rejected by command/session/ID/sequence checks.
+  Counters are cumulative since boot and can wrap.
+- With motor power off, manually check the reed contact and steering encoder.
+  angle_mdeg is the incremental steering angle since reset (not a calibrated
+  absolute angle until homed); ticks and invalid are the quadrature count and
+  invalid transition count. A full mechanical revolution and direction still
+  need calibration. UNHOMED and NOT_CONFIGURED are expected on a default bench
+  build. The steering angle is in the module's raw frame.
+- If one module stays WAIT, confirm its firmware ID, physical UART mapping,
+  baud rate, and TX/RX wiring; verify all four boards use the new protocol.
+  Reset all four together if session binding is stale.
+
+**OPERATIONAL** mode remains the existing commissioned configuration. The
+commissioning prerequisites below still apply on both targets; telemetry does
+not change arming, watchdog, protocol, motor outputs or homing permissions.
+
 ## Commissioning prerequisites — do not connect motor power until verified
 Default SWERVE_COMMISSIONED=0 on both targets denies actuator outputs.
 On each Blue Pill, SWERVE_ESTOP_PIN defaults to -1 (no permission).

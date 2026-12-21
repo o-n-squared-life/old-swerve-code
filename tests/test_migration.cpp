@@ -3,11 +3,43 @@
 #include <limits>
 #include <iostream>
 #include <robot_config.hpp>
+#include <bench_telemetry.hpp>
+#include <string>
 #include <tr/output_safety.hpp>
 #include <tr/quadrature.hpp>
 #include <tr/pid.hpp>
 
+struct FakeUsb {
+  bool connected=true;
+  int capacity=0;
+  std::string output;
+  explicit operator bool() const { return connected; }
+  int availableForWrite() { return capacity; }
+  size_t write(const uint8_t* p, size_t n) {
+    assert(n<=static_cast<size_t>(capacity) && n<=32);
+    output.append(reinterpret_cast<const char*>(p),n);
+    return n;
+  }
+};
+
 int main() {
+  robot::BenchTelemetry log;
+  FakeUsb usb;
+  log.report(usb, 500, "id=%d\n", 3);
+  assert(usb.output.empty()); // no TX space: do not write or wait
+  usb.capacity=3;
+  log.report(usb, 501, "id=%d\n", 9);
+  assert(usb.output=="id=");
+  log.report(usb, 502, "id=%d\n", 9);
+  assert(usb.output=="id=3\n"); // pending snapshot does not change
+  log.report(usb, 999, "id=%d\n", 9);
+  assert(usb.output=="id=3\n"); // rate limit
+  usb.connected=false;
+  log.report(usb, 1000, "id=%d\n", 8);
+  assert(usb.output=="id=3\n");
+  assert(std::string(robot::link_state(false,0))=="WAIT");
+  assert(std::string(robot::link_state(false,1))=="STALE");
+  assert(std::string(robot::link_state(true,1))=="FRESH");
   assert(!robot::kCommissioned);
   assert(robot::axis(128)==0 && robot::axis(255)==1 && robot::axis(0)==-1);
   tr::SwerveKinematics3 k(robot::kGeometry); float measured[3]{}; tr::ModuleTarget t[3]{};
