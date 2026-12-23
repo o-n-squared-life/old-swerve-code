@@ -88,6 +88,33 @@ Example snapshots (illustrative, not actual measurements):
 commissioning prerequisites below still apply on both targets; telemetry does
 not change arming, watchdog, protocol, motor outputs or homing permissions.
 
+## Master UART rejection diagnostics (BENCH)
+
+The master also prints one `[JOY]` line and three `[UART]` lines per
+diagnostic snapshot. For example (illustrative):
+
+```text
+[JOY] valid=1 invalid=0 raw_x=128 raw_y=128 raw_yaw=128 last_valid_age_ms=501
+[UART] module=1 port=Serial5 rejected=2999 decode_fail=0 last_reject=SESSION_MISMATCH rx_id=1 rx_session=42 rx_type=2 rx_seq=2999 last_accept_seq=0 reject_age_ms=10
+```
+
+The expected module ID is the `module` field, expected session is in
+`[MASTER] session`, and expected message type is 2 (module feedback).
+`last_reject` is the first failing check on the most recent decoded rejected
+packet, not necessarily the only mismatch. The rx fields capture that packet,
+not the most recent accepted feedback. `last_reject=NONE` and
+`reject_age_ms=-1` mean no decoded rejection has been observed. The
+last accepted sequence starts at zero. `decode_fail` counts delimited frames
+that fail decoding (including empty frames); it does not guess CRC versus
+COBS versus protocol errors. Counts are cumulative since boot.
+Reasons include SESSION_MISMATCH, ID_MISMATCH, TYPE_MISMATCH, ANGLE_RANGE,
+SEQ_DUPLICATE and SEQ_OLD. Use these diagnostics instead of weakening validation.
+The JOY line shows raw HID axis values before normalization, counts of valid
+and invalid reports, and elapsed milliseconds since the last valid report
+(-1 if none). A stale joystick still blocks real arming as before.
+The diagnostics are observation only; UART acceptance, watchdog, motor
+permission and the protocol itself are unchanged.
+
 ## Virtual Core Swerve preview (BENCH only)
 
 With **motor supply disconnected**, the Teensy now emits a separate `[SIM]`

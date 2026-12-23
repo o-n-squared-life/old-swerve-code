@@ -6,6 +6,7 @@
 #include <robot_config.hpp>
 #include <bench_telemetry.hpp>
 #include <bench_simulation.hpp>
+#include <feedback_diagnostics.hpp>
 
 USBHost usb;
 USBHub hub1(usb);
@@ -24,19 +25,30 @@ uint32_t session=0, sequence=0, last_report=0, last_send=0, buttons=0;
 bool seen_report=false, rearm_edge=false;
 int speed_level=1;
 float vx=0, vy=0, yaw=0;
-robot::BasicBenchTelemetry<768> telemetry;
+robot::BasicBenchTelemetry<2048> telemetry;
 robot::BenchSimulation simulation;
 uint32_t accepted_feedback[3]{}, received_bytes[3]{}, decoded_feedback[3]{};
+robot::FeedbackDiagnostics diagnostics[3];
+uint32_t joy_valid=0, joy_invalid=0;
+int raw_x=0, raw_y=0, raw_w=0;
 
 void receive(uint32_t now) {
   for (uint8_t i=0;i<3;++i) {
     for(unsigned count=0; count<128 && ports[i]->available();++count) {
       tr::Packet p;
       ++received_bytes[i];
-      if (!parsers[i].feed(static_cast<uint8_t>(ports[i]->read()),p)) continue;
+      const uint8_t byte=static_cast<uint8_t>(ports[i]->read());
+      if (!parsers[i].feed(byte,p)) {
+        if (byte==tr::kCobsDelimiter) ++diagnostics[i].decode_failures;
+        continue;
+      }
       ++decoded_feedback[i];
-      if (std::fabs(p.steer_rad)>tr::kPi+1e-5f) continue;
-      if (!feedback_gates[i].accept(p,now,tr::MsgType::kModuleFeedback,i+1)) continue;
+      if (std::fabs(p.steer_rad)>tr::kPi+1e-5f ||
+          !feedback_gates[i].accept(p,now,tr::MsgType::kModuleFeedback,i+1)) {
+        diagnostics[i].reject(p,now,session,i+1);
+        continue;
+      }
+      diagnostics[i].accepted(p);
       ++accepted_feedback[i];
       angles[i]=p.steer_rad; faults[i]=p.flags;
     }
@@ -59,10 +71,17 @@ void report(uint32_t now) {
   const auto& a=simulation.module(0);
   const auto& b=simulation.module(1);
   const auto& c=simulation.module(2);
+  const auto& d1=diagnostics[0];
+  const auto& d2=diagnostics[1];
+  const auto& d3=diagnostics[2];
   telemetry.report(Serial, now,
     "[MASTER] mode=BENCH motion=BLOCKED commissioned=NO joystick=%s "
     "session=%lu vx_permille=%ld vy_permille=%ld yaw_permille=%ld "
     "M1=%s/%s/%lu/%lu/%lu M2=%s/%s/%lu/%lu/%lu M3=%s/%s/%lu/%lu/%lu\n"
+    "[JOY] valid=%lu invalid=%lu raw_x=%d raw_y=%d raw_yaw=%d last_valid_age_ms=%ld\n"
+    "[UART] module=1 port=Serial5 rejected=%lu decode_fail=%lu last_reject=%s rx_id=%u rx_session=%lu rx_type=%u rx_seq=%lu last_accept_seq=%lu reject_age_ms=%ld\n"
+    "[UART] module=2 port=Serial3 rejected=%lu decode_fail=%lu last_reject=%s rx_id=%u rx_session=%lu rx_type=%u rx_seq=%lu last_accept_seq=%lu reject_age_ms=%ld\n"
+    "[UART] module=3 port=Serial4 rejected=%lu decode_fail=%lu last_reject=%s rx_id=%u rx_session=%lu rx_type=%u rx_seq=%lu last_accept_seq=%lu reject_age_ms=%ld\n"
     "[SIM] virtual=%s physical=BLOCKED M1=%ld/%ld/%ld/%ld/%ld M2=%ld/%ld/%ld/%ld/%ld M3=%ld/%ld/%ld/%ld/%ld\n",
     fresh ? "FRESH" : joystick ? "WAIT_REPORT" : "DISCONNECTED",
     static_cast<unsigned long>(session), robot::milli(vx), robot::milli(vy), robot::milli(yaw),
@@ -72,6 +91,20 @@ void report(uint32_t now) {
     static_cast<unsigned long>(received_bytes[1]),static_cast<unsigned long>(decoded_feedback[1]),static_cast<unsigned long>(accepted_feedback[1]),
     robot::link_state(feedback_gates[2].fresh(now),accepted_feedback[2]),robot::fault_name(faults[2]),
     static_cast<unsigned long>(received_bytes[2]),static_cast<unsigned long>(decoded_feedback[2]),static_cast<unsigned long>(accepted_feedback[2]),
+    static_cast<unsigned long>(joy_valid),static_cast<unsigned long>(joy_invalid),raw_x,raw_y,raw_w,
+    joy_valid ? static_cast<long>(now-last_report) : -1L,
+    static_cast<unsigned long>(d1.rejected),static_cast<unsigned long>(d1.decode_failures),d1.reason,
+    static_cast<unsigned>(d1.last_rejected.module_id),static_cast<unsigned long>(d1.last_rejected.session),
+    static_cast<unsigned>(d1.last_rejected.type),static_cast<unsigned long>(d1.last_rejected.seq),
+    static_cast<unsigned long>(d1.last_accepted_seq),d1.seen_rejected ? static_cast<long>(now-d1.rejected_at) : -1L,
+    static_cast<unsigned long>(d2.rejected),static_cast<unsigned long>(d2.decode_failures),d2.reason,
+    static_cast<unsigned>(d2.last_rejected.module_id),static_cast<unsigned long>(d2.last_rejected.session),
+    static_cast<unsigned>(d2.last_rejected.type),static_cast<unsigned long>(d2.last_rejected.seq),
+    static_cast<unsigned long>(d2.last_accepted_seq),d2.seen_rejected ? static_cast<long>(now-d2.rejected_at) : -1L,
+    static_cast<unsigned long>(d3.rejected),static_cast<unsigned long>(d3.decode_failures),d3.reason,
+    static_cast<unsigned>(d3.last_rejected.module_id),static_cast<unsigned long>(d3.last_rejected.session),
+    static_cast<unsigned>(d3.last_rejected.type),static_cast<unsigned long>(d3.last_rejected.seq),
+    static_cast<unsigned long>(d3.last_accepted_seq),d3.seen_rejected ? static_cast<long>(now-d3.rejected_at) : -1L,
     simulation.state_name(),
     robot::milli(robot::to_deg(a.target_rad)),robot::milli(robot::to_deg(a.angle_rad)),robot::milli(a.speed_mps),static_cast<long>(a.steering_pwm),static_cast<long>(a.drive_pwm),
     robot::milli(robot::to_deg(b.target_rad)),robot::milli(robot::to_deg(b.angle_rad)),robot::milli(b.speed_mps),static_cast<long>(b.steering_pwm),static_cast<long>(b.drive_pwm),
@@ -89,9 +122,11 @@ void loop() {
   const uint32_t now=millis();
   if (joystick.available()) {
     const int x=joystick.getAxis(1), y=joystick.getAxis(0), w=joystick.getAxis(2);
+    raw_x=x; raw_y=y; raw_w=w;
     const uint32_t next=joystick.getButtons();
     const bool valid=x>=0 && x<=255 && y>=0 && y<=255 && w>=0 && w<=255;
     if(valid) {
+      ++joy_valid;
       const bool reconnect=!seen_report || now-last_report>robot::kJoystickTimeoutMs;
       rearm_edge |= !reconnect && (next & robot::kArmButton) && !(buttons & robot::kArmButton);
       if(!reconnect && (next & robot::kSpeedButton) && !(buttons & robot::kSpeedButton))
@@ -105,6 +140,7 @@ void loop() {
         for(auto& gate:feedback_gates) gate.bind(session);
       }
     } else {
+      ++joy_invalid;
       seen_report=false; rearm_edge=false;
     }
     joystick.joystickDataClear();

@@ -5,6 +5,7 @@
 #include <robot_config.hpp>
 #include <bench_telemetry.hpp>
 #include <bench_simulation.hpp>
+#include <feedback_diagnostics.hpp>
 #include <string>
 #include <tr/output_safety.hpp>
 #include <tr/quadrature.hpp>
@@ -75,6 +76,40 @@ int main() {
   sim.update(1200,true,true,0,0,0,1);
   sim.update(1220,true,false,0,0,0,1);
   assert(sim.state()==SimState::Wait); // abort incomplete virtual homing
+  // Observe actual gate results without changing the sequence/freshness rules.
+  robot::FeedbackDiagnostics diag;
+  tr::SequenceGate diagnostic_gate;
+  diagnostic_gate.bind(123);
+  tr::Packet feedback_packet;
+  feedback_packet.type=tr::MsgType::kModuleFeedback;
+  feedback_packet.module_id=1; feedback_packet.session=45; feedback_packet.seq=10;
+  assert(!diagnostic_gate.accept(feedback_packet,10,tr::MsgType::kModuleFeedback,1));
+  diag.reject(feedback_packet,10,123,1);
+  assert(std::string(diag.reason)=="SESSION_MISMATCH" && diag.rejected==1);
+  assert(diag.last_rejected.session==45 && !diagnostic_gate.fresh(10));
+  feedback_packet.session=123; feedback_packet.module_id=2;
+  assert(!diagnostic_gate.accept(feedback_packet,20,tr::MsgType::kModuleFeedback,1));
+  diag.reject(feedback_packet,20,123,1);
+  assert(std::string(diag.reason)=="ID_MISMATCH");
+  feedback_packet.module_id=1; feedback_packet.type=tr::MsgType::kModuleCommand;
+  assert(!diagnostic_gate.accept(feedback_packet,30,tr::MsgType::kModuleFeedback,1));
+  diag.reject(feedback_packet,30,123,1);
+  assert(std::string(diag.reason)=="TYPE_MISMATCH");
+  feedback_packet.type=tr::MsgType::kModuleFeedback;
+  feedback_packet.steer_rad=tr::kPi+0.1f;
+  diag.reject(feedback_packet,40,123,1); // master's angle check, before the gate
+  assert(std::string(diag.reason)=="ANGLE_RANGE" && !diagnostic_gate.fresh(40));
+  feedback_packet.steer_rad=0;
+  assert(diagnostic_gate.accept(feedback_packet,50,tr::MsgType::kModuleFeedback,1));
+  diag.accepted(feedback_packet);
+  assert(!diagnostic_gate.accept(feedback_packet,60,tr::MsgType::kModuleFeedback,1));
+  diag.reject(feedback_packet,60,123,1);
+  assert(std::string(diag.reason)=="SEQ_DUPLICATE");
+  feedback_packet.seq=9;
+  assert(!diagnostic_gate.accept(feedback_packet,70,tr::MsgType::kModuleFeedback,1));
+  diag.reject(feedback_packet,70,123,1);
+  assert(std::string(diag.reason)=="SEQ_OLD" && diag.rejected==6);
+  assert(diag.last_accepted_seq==10 && !diagnostic_gate.fresh(171));
   assert(!robot::kCommissioned);
   assert(robot::axis(128)==0 && robot::axis(255)==1 && robot::axis(0)==-1);
   tr::SwerveKinematics3 k(robot::kGeometry); float measured[3]{}; tr::ModuleTarget t[3]{};
