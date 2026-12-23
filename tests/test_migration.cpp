@@ -4,6 +4,7 @@
 #include <iostream>
 #include <robot_config.hpp>
 #include <bench_telemetry.hpp>
+#include <bench_simulation.hpp>
 #include <string>
 #include <tr/output_safety.hpp>
 #include <tr/quadrature.hpp>
@@ -40,6 +41,40 @@ int main() {
   assert(std::string(robot::link_state(false,0))=="WAIT");
   assert(std::string(robot::link_state(false,1))=="STALE");
   assert(std::string(robot::link_state(true,1))=="FRESH");
+  robot::BenchSimulation sim;
+  using SimState = robot::BenchSimulation::State;
+  sim.update(0,false,true,0,0,0,1);
+  sim.update(20,true,true,0,0,0,1);
+  assert(sim.state()==SimState::Wait); // held button after reconnect cannot start
+  sim.update(40,true,false,0,0,0,1);
+  sim.update(60,true,true,0,0,0,1);
+  assert(sim.state()==SimState::Homing);
+  sim.update(1060,true,true,0,0,0,1);
+  assert(sim.state()==SimState::Release);
+  sim.update(1080,true,false,0,0,0,1);
+  assert(sim.state()==SimState::Ready);
+  sim.update(1100,true,true,0,0,0,1);
+  assert(sim.state()==SimState::Armed);
+  sim.update(1120,true,false,1,0,0,3);
+  for(unsigned i=0;i<3;++i) {
+    assert(std::fabs(sim.module(i).speed_mps+robot::kBenchMaxSpeed)<1e-5f);
+    assert(sim.module(i).drive_pwm<0);
+  }
+  sim.update(1140,true,false,0,1,0,3);
+  assert(std::fabs(sim.module(0).steering_pwm)>0);
+  assert(std::fabs(sim.module(0).angle_rad)>0);
+  assert(sim.module(0).drive_pwm==0); // virtual alignment gating
+  sim.update(1160,false,false,0,1,0,3);
+  assert(sim.state()==SimState::Wait);
+  for(unsigned i=0;i<3;++i) {
+    assert(sim.module(i).speed_mps==0);
+    assert(sim.module(i).steering_pwm==0);
+    assert(sim.module(i).drive_pwm==0);
+  }
+  sim.update(1180,true,false,0,0,0,1);
+  sim.update(1200,true,true,0,0,0,1);
+  sim.update(1220,true,false,0,0,0,1);
+  assert(sim.state()==SimState::Wait); // abort incomplete virtual homing
   assert(!robot::kCommissioned);
   assert(robot::axis(128)==0 && robot::axis(255)==1 && robot::axis(0)==-1);
   tr::SwerveKinematics3 k(robot::kGeometry); float measured[3]{}; tr::ModuleTarget t[3]{};

@@ -88,6 +88,36 @@ Example snapshots (illustrative, not actual measurements):
 commissioning prerequisites below still apply on both targets; telemetry does
 not change arming, watchdog, protocol, motor outputs or homing permissions.
 
+## Virtual Core Swerve preview (BENCH only)
+
+With **motor supply disconnected**, the Teensy now emits a separate `[SIM]`
+line alongside its existing `[MASTER]` hardware diagnostics. The simulated
+chassis lives entirely in memory on the Teensy; it does not require slave
+feedback and cannot issue commands to actuators. Real UART frames remain
+disabled in BENCH. Real homing, commissioning, E-stop and arming gates are
+unchanged; `[SIM] virtual=ARMED physical=BLOCKED` is NOT real permission.
+
+1. Connect the joystick and keep all sticks neutral. Release the arm button.
+2. Hold the configured arm button (mask 0x01) for one second: the virtual
+   homing phase completes and reports RELEASE_ARM. Release the button.
+3. Press again while neutral to arm the simulation (ARMED). Move the joystick
+   and change speed levels with the existing speed button (mask 0x04).
+4. Press arm again to virtually disarm. Losing joystick freshness resets the
+   simulation to WAIT_HOME and zeros all virtual outputs.
+
+Each M1/M2/M3 field in the SIM line is target angle (millidegrees), simulated
+angle (millidegrees), target speed (mm/s), hypothetical steering PWM and
+hypothetical drive PWM, separated by slashes. Negative wheel speed is valid.
+The model uses independent instances of the current kinematics and P-only
+steering PID. It assumes 180 deg/s at full steering PWM and a 20 ms simulation
+step; virtual homing is a timed synthetic event, not a reed reading. This
+is a software preview, not a calibrated model of the actual motors,
+mechanics, odometry, physical sensor state or safe operating limits.
+
+The MASTER and SLAVE status lines still report real communication and sensor
+data. A virtual ARMED state does not imply those links are healthy or sensors
+are calibrated. SIM is disabled in the commissioned build.
+
 ## Commissioning prerequisites — do not connect motor power until verified
 Default SWERVE_COMMISSIONED=0 on both targets denies actuator outputs.
 On each Blue Pill, SWERVE_ESTOP_PIN defaults to -1 (no permission).

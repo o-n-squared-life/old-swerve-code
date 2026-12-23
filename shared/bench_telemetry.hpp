@@ -24,7 +24,8 @@ inline long milli(float value) {
   // All diagnostic angles/axes are bounded in normal use.
   return std::isfinite(value) && std::fabs(value) <= 1000 ? static_cast<long>(value * 1000) : 0;
 }
-class BenchTelemetry {
+template<size_t Capacity>
+class BasicBenchTelemetry {
  public:
   template<class Port, class... Args>
   void report(Port& usb, uint32_t now, const char* format, Args... args) {
@@ -45,8 +46,9 @@ class BenchTelemetry {
     offset_ += written <= count ? written : count;
   }
  private:
-  char buffer_[384]{};
+  char buffer_[Capacity]{};
   size_t offset_ = 0, length_ = 0;
   uint32_t last_report_ = 0;
 };
+using BenchTelemetry = BasicBenchTelemetry<384>;
 } // namespace robot

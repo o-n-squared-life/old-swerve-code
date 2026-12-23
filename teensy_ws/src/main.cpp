@@ -5,6 +5,7 @@
 #include <tr/link_safety.hpp>
 #include <robot_config.hpp>
 #include <bench_telemetry.hpp>
+#include <bench_simulation.hpp>
 
 USBHost usb;
 USBHub hub1(usb);
@@ -23,7 +24,8 @@ uint32_t session=0, sequence=0, last_report=0, last_send=0, buttons=0;
 bool seen_report=false, rearm_edge=false;
 int speed_level=1;
 float vx=0, vy=0, yaw=0;
-robot::BenchTelemetry telemetry;
+robot::BasicBenchTelemetry<768> telemetry;
+robot::BenchSimulation simulation;
 uint32_t accepted_feedback[3]{}, received_bytes[3]{}, decoded_feedback[3]{};
 
 void receive(uint32_t now) {
@@ -54,10 +56,14 @@ void send(uint32_t now, uint8_t flags, const tr::ModuleTarget (&targets)[3]) {
 void report(uint32_t now) {
   if (robot::kCommissioned) return;
   const bool fresh=seen_report && now-last_report<=robot::kJoystickTimeoutMs;
+  const auto& a=simulation.module(0);
+  const auto& b=simulation.module(1);
+  const auto& c=simulation.module(2);
   telemetry.report(Serial, now,
     "[MASTER] mode=BENCH motion=BLOCKED commissioned=NO joystick=%s "
     "session=%lu vx_permille=%ld vy_permille=%ld yaw_permille=%ld "
-    "M1=%s/%s/%lu/%lu/%lu M2=%s/%s/%lu/%lu/%lu M3=%s/%s/%lu/%lu/%lu\n",
+    "M1=%s/%s/%lu/%lu/%lu M2=%s/%s/%lu/%lu/%lu M3=%s/%s/%lu/%lu/%lu\n"
+    "[SIM] virtual=%s physical=BLOCKED M1=%ld/%ld/%ld/%ld/%ld M2=%ld/%ld/%ld/%ld/%ld M3=%ld/%ld/%ld/%ld/%ld\n",
     fresh ? "FRESH" : joystick ? "WAIT_REPORT" : "DISCONNECTED",
     static_cast<unsigned long>(session), robot::milli(vx), robot::milli(vy), robot::milli(yaw),
     robot::link_state(feedback_gates[0].fresh(now),accepted_feedback[0]),robot::fault_name(faults[0]),
@@ -65,7 +71,11 @@ void report(uint32_t now) {
     robot::link_state(feedback_gates[1].fresh(now),accepted_feedback[1]),robot::fault_name(faults[1]),
     static_cast<unsigned long>(received_bytes[1]),static_cast<unsigned long>(decoded_feedback[1]),static_cast<unsigned long>(accepted_feedback[1]),
     robot::link_state(feedback_gates[2].fresh(now),accepted_feedback[2]),robot::fault_name(faults[2]),
-    static_cast<unsigned long>(received_bytes[2]),static_cast<unsigned long>(decoded_feedback[2]),static_cast<unsigned long>(accepted_feedback[2]));
+    static_cast<unsigned long>(received_bytes[2]),static_cast<unsigned long>(decoded_feedback[2]),static_cast<unsigned long>(accepted_feedback[2]),
+    simulation.state_name(),
+    robot::milli(robot::to_deg(a.target_rad)),robot::milli(robot::to_deg(a.angle_rad)),robot::milli(a.speed_mps),static_cast<long>(a.steering_pwm),static_cast<long>(a.drive_pwm),
+    robot::milli(robot::to_deg(b.target_rad)),robot::milli(robot::to_deg(b.angle_rad)),robot::milli(b.speed_mps),static_cast<long>(b.steering_pwm),static_cast<long>(b.drive_pwm),
+    robot::milli(robot::to_deg(c.target_rad)),robot::milli(robot::to_deg(c.angle_rad)),robot::milli(c.speed_mps),static_cast<long>(c.steering_pwm),static_cast<long>(c.drive_pwm));
 }
 } // namespace
 
@@ -100,6 +110,9 @@ void loop() {
     joystick.joystickDataClear();
   }
   if(!joystick) { seen_report=false; rearm_edge=false; }
+  if (!robot::kCommissioned)
+    simulation.update(now,seen_report && now-last_report<=robot::kJoystickTimeoutMs,
+                      (buttons&robot::kArmButton)!=0,vx,vy,yaw,speed_level);
   if(!session) { report(now); return; }
   receive(now);
   const bool fresh=seen_report && now-last_report<=robot::kJoystickTimeoutMs;
