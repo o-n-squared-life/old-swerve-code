@@ -24,13 +24,29 @@ and replace the pinned headers together, then run the checks.
   remains available in master.
 
 ## Build (no actuator output by default)
+
+From the repository root, use the general `platformio.ini`:
+
 ```sh
 bash tests/run.sh
-pio run -d teensy_ws
-pio run -d bluepill_ws -e genericSTM32F103C8
-pio run -d bluepill_ws -e module2
-pio run -d bluepill_ws -e module3
+pio run -e teensy41
+pio run -e genericSTM32F103C8
+pio run -e module2
+pio run -e module3
+# Build all four without uploading:
+pio run -e teensy41 -e genericSTM32F103C8 -e module2 -e module3
 ```
+
+A plain `pio run` builds the Teensy only. For upload, select exactly one target
+with motor power disconnected, e.g. `pio run -e module2 -t upload`. When
+uploading a Blue Pill, connect only the intended module to ST-Link and select
+its matching environment. The root configuration uses the default ST-Link
+adapter speed, without the legacy custom OpenOCD upload flags.
+
+The original `teensy_ws/platformio.ini` and `bluepill_ws/platformio.ini` remain
+available for independent workspace builds; changes to those files do not
+automatically affect the root configuration. Each environment compiles only the
+matching firmware source tree, and the root uses one common BENCH build flag.
 Host tests compile with GCC, UBSan and Arduino/USBHost API stubs. They test actual
 portable migration helpers and syntax of both sketches, but do not validate board
 toolchains. GitHub Actions runs both checks and real PlatformIO builds.
