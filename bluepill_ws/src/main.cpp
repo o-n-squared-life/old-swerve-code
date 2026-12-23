@@ -10,9 +10,6 @@
 #ifndef MODULE_ID
 #define MODULE_ID 1
 #endif
-#ifndef SWERVE_ESTOP_PIN
-#define SWERVE_ESTOP_PIN -1
-#endif
 static_assert(MODULE_ID>=1 && MODULE_ID<=3,"MODULE_ID must be 1..3");
 #ifndef STEERING_ENCODER_SIGN
 #define STEERING_ENCODER_SIGN 1
@@ -46,14 +43,7 @@ void motor(int a,int b,float pwm) {
   else { analogWrite(a,0); analogWrite(b,0); }
 }
 void stop() { motor(MOTOR1_IN_A,MOTOR1_IN_B,0); motor(MOTOR2_IN_A,MOTOR2_IN_B,0); steering.reset(); guard.pause(); }
-bool estop_clear() {
-#if SWERVE_ESTOP_PIN == -1
-  return false;
-#else
-  return digitalRead(SWERVE_ESTOP_PIN)==LOW; // NC contact to ground, open = stop
-#endif
-}
-bool qualified() { return robot::kCommissioned && SWERVE_ESTOP_PIN!=-1; }
+bool qualified() { return robot::kCommissioned; }
 void sample_angle() {
   noInterrupts();
   const uint32_t ticks=static_cast<uint32_t>(encoder.ticks());
@@ -80,7 +70,7 @@ void receive(uint32_t now) {
     if(!gate.accept(p,now,tr::MsgType::kModuleCommand,MODULE_ID)) continue;
     ++accepted_frames;
     command=p;
-    if(p.flags==tr::kCmdClearFault && fault==tr::kFaultWatchdog && homed && estop_clear() && qualified())
+    if(p.flags==tr::kCmdClearFault && fault==tr::kFaultWatchdog && homed && qualified())
       fault=tr::checked_fault_after_clear(fault,homed,true,true);
   }
 }
@@ -93,15 +83,14 @@ void feedback(uint32_t now) {
   p.drive_mps=0; p.drive_ticks=0;
   tr::EncodedFrame f; if(tr::encode_packet(p,f)) serial1.write(f.bytes,f.size);
 }
-void report(uint32_t now, bool fresh, bool clear) {
+void report(uint32_t now, bool fresh) {
   // Bench is explicitly non-actuating; operational control is not modified.
   if (robot::kCommissioned) return;
-  const char* estop = SWERVE_ESTOP_PIN == -1 ? "NOT_CONFIGURED" : clear ? "CLEAR" : "OPEN";
   telemetry.report(Serial, now,
-    "[SLAVE %u] mode=BENCH motion=BLOCKED commissioned=NO estop=%s "
+    "[SLAVE %u] mode=BENCH motion=BLOCKED commissioned=NO "
     "uart=%s rx_bytes=%lu decoded=%lu accepted=%lu session=%lu "
     "fault=%s homed=%s reed=%s angle_mdeg=%ld ticks=%ld invalid=%lu\n",
-    static_cast<unsigned>(MODULE_ID), estop, robot::link_state(fresh, accepted_frames),
+    static_cast<unsigned>(MODULE_ID), robot::link_state(fresh, accepted_frames),
     static_cast<unsigned long>(rx_bytes), static_cast<unsigned long>(decoded_frames),
     static_cast<unsigned long>(accepted_frames), static_cast<unsigned long>(session),
     robot::fault_name(fault), robot::yes_no(homed), digitalRead(REED_SWITCH)==LOW ? "ACTIVE" : "OPEN",
@@ -116,9 +105,6 @@ void setup() {
     pinMode(cw[i],OUTPUT); pinMode(ccw[i],OUTPUT); motor(cw[i],ccw[i],0);
   }
   pinMode(REED_SWITCH,INPUT_PULLUP);
-#if SWERVE_ESTOP_PIN != -1
-  pinMode(SWERVE_ESTOP_PIN,INPUT_PULLUP);
-#endif
   pinMode(MOTOR1_ENCODER_A,INPUT); pinMode(MOTOR1_ENCODER_B,INPUT);
   encoder.reset(encoder_state());
   attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_A),encoder_isr,CHANGE);
@@ -130,10 +116,9 @@ void loop() {
   const uint32_t now=millis();
   receive(now); sample_angle();
   const bool fresh=gate.fresh(now);
-  const bool clear=estop_clear();
-  if(homed && (!fresh || !clear)) fault=tr::fault_after_watchdog(fault,true,true);
+  if(homed && !fresh) fault=tr::fault_after_watchdog(fault,true,true);
   const bool home=command.flags==robot::kHome;
-  const bool can_home=qualified() && clear && fresh && home && fault==tr::kFaultUnhomed;
+  const bool can_home=qualified() && fresh && home && fault==tr::kFaultUnhomed;
   if(homing.rotating() && !can_home) { homing.abort(); fault=tr::kFaultSensor; }
   if(can_home && !homed) {
     const auto state=homing.update(now,digitalRead(REED_SWITCH)==LOW);
@@ -141,7 +126,7 @@ void loop() {
     else if(state==tr::ReedHoming::State::kFailed) { fault=tr::kFaultSensor; }
   }
   tr::OutputSafetyInput in;
-  in.estop_clear=clear; in.configuration_qualified=qualified(); in.link_fresh=fresh;
+  in.estop_clear=true; in.configuration_qualified=qualified(); in.link_fresh=fresh;
   in.sensor_healthy=fault!=tr::kFaultSensor; in.homed=homed; in.homing_requested=home;
   in.homing_rotating=homing.rotating(); in.fault=fault; in.cmd_flags=command.flags;
   const auto permit=tr::output_permission(in);
@@ -160,5 +145,5 @@ void loop() {
     }
   }
   feedback(now);
-  report(now,fresh,clear);
+  report(now,fresh);
 }

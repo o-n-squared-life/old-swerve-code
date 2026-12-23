@@ -63,7 +63,7 @@ Example snapshots (illustrative, not actual measurements):
 
 ```text
 [MASTER] mode=BENCH motion=BLOCKED commissioned=NO joystick=FRESH session=42 vx_permille=0 vy_permille=0 yaw_permille=0 M1=FRESH/UNHOMED/320/10/10 M2=FRESH/UNHOMED/320/10/10 M3=FRESH/UNHOMED/320/10/10
-[SLAVE 1] mode=BENCH motion=BLOCKED commissioned=NO estop=NOT_CONFIGURED uart=FRESH rx_bytes=320 decoded=10 accepted=10 session=42 fault=UNHOMED homed=NO reed=OPEN angle_mdeg=0 ticks=0 invalid=0
+[SLAVE 1] mode=BENCH motion=BLOCKED commissioned=NO uart=FRESH rx_bytes=320 decoded=10 accepted=10 session=42 fault=UNHOMED homed=NO reed=OPEN angle_mdeg=0 ticks=0 invalid=0
 ```
 
 - Master creates a session only after a valid joystick report; before that,
@@ -78,8 +78,8 @@ Example snapshots (illustrative, not actual measurements):
   angle_mdeg is the incremental steering angle since reset (not a calibrated
   absolute angle until homed); ticks and invalid are the quadrature count and
   invalid transition count. A full mechanical revolution and direction still
-  need calibration. UNHOMED and NOT_CONFIGURED are expected on a default bench
-  build. The steering angle is in the module's raw frame.
+  need calibration. UNHOMED is expected on a default bench build. The steering
+  angle is in the module's raw frame.
 - If one module stays WAIT, confirm its firmware ID, physical UART mapping,
   baud rate, and TX/RX wiring; verify all four boards use the new protocol.
   Reset all four together if session binding is stale.
@@ -147,13 +147,9 @@ are calibrated. SIM is disabled in the commissioned build.
 
 ## Commissioning prerequisites — do not connect motor power until verified
 Default SWERVE_COMMISSIONED=0 on both targets denies actuator outputs.
-On each Blue Pill, SWERVE_ESTOP_PIN defaults to -1 (no permission).
-The hardware must independently interrupt motor power; a separate, electrically
-appropriate normally-closed contact to GND with pull-up is sampled as a software
-interlock (LOW healthy, open HIGH inhibits). Select an unused verified GPIO;
-no physical E-stop pin has been assumed. Only after wiring and reviewing all
-calibration values should a qualified operator set SWERVE_COMMISSIONED=1 on both
-projects and the actual SWERVE_ESTOP_PIN on each module. Do not jumper/bypass it.
+The hardware must independently interrupt motor power; the Blue Pill no longer
+samples a software E-stop GPIO. Only after reviewing all calibration values
+should a qualified operator set SWERVE_COMMISSIONED=1 on both projects.
 
 | ID | Position | Teensy UART | Blue Pill environment |
 |---|---|---|---|
