@@ -3,7 +3,7 @@
 #include "config.h"
 #include <robot_config.hpp>
 #include <bench_telemetry.hpp>
-#include <tr/quadrature.hpp>
+#include <steering_encoder.hpp>
 #include <tr/pid.hpp>
 #include <tr/output_safety.hpp>
 
@@ -17,7 +17,7 @@ static_assert(MODULE_ID>=1 && MODULE_ID<=3,"MODULE_ID must be 1..3");
 static_assert(STEERING_ENCODER_SIGN==1 || STEERING_ENCODER_SIGN==-1,"invalid sign");
 namespace {
 Uart serial1(PB7, PB6); // STM32duino RX, TX
-tr::QuadratureCounter encoder;
+robot::SteeringEncoder encoder;
 tr::ReedHoming homing(8000);
 tr::SteerGuard guard(40.0f,2000);
 tr::Pid steering({5.0f,0,0,-255,255,0.02f,0.1f}); // preserve old P gain
@@ -107,6 +107,7 @@ void setup() {
   pinMode(REED_SWITCH,INPUT_PULLUP);
   pinMode(MOTOR1_ENCODER_A,INPUT); pinMode(MOTOR1_ENCODER_B,INPUT);
   encoder.reset(encoder_state());
+  // Count A rising only; monitor both channels for invalid transitions.
   attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_A),encoder_isr,CHANGE);
   attachInterrupt(digitalPinToInterrupt(MOTOR1_ENCODER_B),encoder_isr,CHANGE);
   if (!robot::kCommissioned) Serial.begin(115200); // USB CDC, not PB7/PB6

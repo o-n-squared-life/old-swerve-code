@@ -11,7 +11,7 @@ and replace the pinned headers together, then run the checks.
 - Teensy 4.1 uses three-module inverse kinematics with actual steering feedback,
   module-specific sequence checks, proportional desaturation, stateful flip
   hysteresis and an explicit neutral-stick rearm process.
-- Blue Pill uses quadrature 4x, nonblocking reed homing with timeout/debounce,
+- Blue Pill uses legacy A-rising 1x steering encoder counts, nonblocking reed homing with timeout/debounce,
   steering PID (P-only legacy gain), steering guard, output gate and UART watchdog.
 - Both use COBS/CRC, versioned packets, per-peer sequence gates and a boot-scoped
   session. Custom bit 2 (0x04) requests homing; it is local to this firmware pair.
@@ -76,8 +76,8 @@ Example snapshots (illustrative, not actual measurements):
   Counters are cumulative since boot and can wrap.
 - With motor power off, manually check the reed contact and steering encoder.
   angle_mdeg is the incremental steering angle since reset (not a calibrated
-  absolute angle until homed); ticks and invalid are the quadrature count and
-  invalid transition count. A full mechanical revolution and direction still
+  absolute angle until homed); ticks is the signed A-rising count and invalid is the
+  invalid quadrature transition count (both channels monitored). A full mechanical revolution and direction still
   need calibration. UNHOMED is expected on a default bench build. The steering
   angle is in the module's raw frame.
 - If one module stays WAIT, confirm its firmware ID, physical UART mapping,
@@ -176,7 +176,8 @@ Verify that physical reed zero actually points toward the old front and all
 motor/encoder signs match the assumptions before commissioning; per-module
 offset calibration may still be required. Confirm translation/yaw and motor
 directions with wheels off the ground.
-Encoder calibration assumes legacy 320 A-rising counts/rev becomes 1280 at 4x;
+Encoder calibration uses the legacy 320 A-rising counts per mechanical revolution
+(1.125 degrees per tick). Both encoder channels are monitored for invalid transitions;
 verify a complete mechanical revolution and sign; STEERING_ENCODER_SIGN can
 be set to -1 after checking. Invalid quadrature transitions latch a sensor fault.
 Reed search direction retains old -50 PWM; homing timeout is 8 s; verify switch,

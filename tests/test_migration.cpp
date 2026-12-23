@@ -9,6 +9,7 @@
 #include <string>
 #include <tr/output_safety.hpp>
 #include <tr/quadrature.hpp>
+#include <steering_encoder.hpp>
 #include <tr/pid.hpp>
 
 struct FakeUsb {
@@ -167,6 +168,31 @@ int main() {
   assert(!h2.rotating());
   tr::QuadratureCounter enc;enc.reset(0);enc.update(1);enc.update(3);enc.update(2);enc.update(0);
   assert(enc.ticks()==4);enc.update(3);assert(enc.invalid()==1);
+  // Legacy A-rising decoding: same direction as the 4x counter, but 1 tick/cycle.
+  robot::SteeringEncoder legacy;
+  legacy.reset(0);
+  legacy.update(1); assert(legacy.ticks()==0);
+  legacy.update(3); assert(legacy.ticks()==1);
+  legacy.update(3); legacy.update(2); legacy.update(0);
+  assert(legacy.ticks()==1 && legacy.invalid()==0);
+  legacy.update(2); assert(legacy.ticks()==0);
+  legacy.update(3); legacy.update(1); legacy.update(0);
+  assert(legacy.ticks()==0 && legacy.invalid()==0);
+  legacy.reset(0);
+  for(int i=0;i<320;++i) {
+    legacy.update(1); legacy.update(3); legacy.update(2); legacy.update(0);
+  }
+  assert(legacy.ticks()==320 && legacy.invalid()==0);
+  assert(robot::kSteeringCounts==320.0f);
+  assert(tr::ticks_to_deg(legacy.ticks(),robot::kSteeringCounts,1)==360.0f);
+  for(int i=0;i<640;++i) {
+    legacy.update(2); legacy.update(3); legacy.update(1); legacy.update(0);
+  }
+  assert(legacy.ticks()==-320 && legacy.invalid()==0);
+  legacy.update(3); assert(legacy.ticks()==-320 && legacy.invalid()==1);
+  // Starting with A high must not create a phantom rising edge.
+  legacy.reset(3); legacy.update(3); legacy.update(2); legacy.update(0);
+  assert(legacy.ticks()==0 && legacy.invalid()==0);
   tr::Pid pid({5,0,0,-255,255,.02f,.1f});float u=0;
   assert(pid.update(10,0,.01f,u)&&u==50);assert(!pid.update(10,0,0,u)&&u==0);
   assert(robot::drive_pwm(.5f,9)==0 && robot::drive_pwm(.5f,0)>0);

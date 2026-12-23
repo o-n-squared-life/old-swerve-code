@@ -25,7 +25,7 @@ constexpr tr::ModuleGeometry kGeometry[3] = {
 constexpr float kNominalFullSpeed = 8.4f * 0.85f * tr::kPi * 0.0985f;
 constexpr float kBenchMaxSpeed = 0.65f; // uncalibrated conservative command cap
 constexpr float kMaxDrivePwm = 80.0f;
-constexpr float kSteeringCounts = 320.0f * 4.0f; // legacy A rising -> 4x; VERIFY
+constexpr float kSteeringCounts = 320.0f; // legacy A-rising counts per mechanical revolution; VERIFY
 constexpr float kDriveAlignDeg = 8.0f;
 inline float to_rad(float deg) { return deg * tr::kPi / 180.0f; }
 inline float to_deg(float rad) { return rad * 180.0f / tr::kPi; }
